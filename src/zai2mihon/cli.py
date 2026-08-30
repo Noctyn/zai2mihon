@@ -401,7 +401,7 @@ def interactive_wizard() -> None:
             source_id=DEFAULT_ZAIMANHUA_SOURCE_ID,
             source_name=DEFAULT_ZAIMANHUA_SOURCE_NAME,
             base_url=base_url_input,
-            proxy=proxy_input,
+            proxy=None,
             export_json_flag=False,
         )
 
