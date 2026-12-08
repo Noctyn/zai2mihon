@@ -60,7 +60,7 @@ def prompt_for_base_url(default_url: str = DEFAULT_BASE_URL) -> str:
     console.print(f"  [bold yellow]{custom_opt_idx}[/bold yellow]. 自定义域名\n")
 
     choices = [str(i) for i in range(1, custom_opt_idx + 1)]
-    sel = Prompt.ask("请选择 [1-3]", choices=choices, default="1")
+    sel = Prompt.ask(f"请选择 [1-{custom_opt_idx}]", choices=choices, default="1")
 
     sel_idx = int(sel) - 1
     if sel_idx < len(KNOWN_DOMAINS):
@@ -223,23 +223,24 @@ def export_command(args: argparse.Namespace) -> None:
         source_name=args.source_name,
         base_url=args.base_url,
         proxy=args.proxy,
-        export_json_flag=True,
+        export_json_flag=not getattr(args, "no_export_json", False),
     )
 
 
 def merge_command(args: argparse.Namespace) -> None:
     """Handle merge subcommand."""
-    if not args.existing_backup:
-        console.print("[red]错误: 请通过 -b/--existing-backup 参数指定要合并的备份文件。[/red]")
+    backup_file = clean_path(args.backup_file)
+    if not backup_file:
+        console.print("[red]错误: 请通过 -b/--backup-file 参数指定要合并的备份文件。[/red]")
         sys.exit(1)
 
     token = prompt_for_token(getattr(args, "token", None))
     _run_export_pipeline(
         token=token,
-        output=args.output or f"{Path(args.existing_backup).stem}_merged.tachibk",
-        existing_backup=args.existing_backup,
+        output=args.output or f"{Path(backup_file).stem}_merged.tachibk",
+        existing_backup=backup_file,
         category=args.category,
-        include_history=not args.no_include_history,
+        include_history=not getattr(args, "no_include_history", False),
         history_only=getattr(args, "history_only", False),
         source_id=args.source_id,
         source_name=args.source_name,
@@ -502,6 +503,9 @@ def build_parser() -> argparse.ArgumentParser:
         "-c", "--category", default="再漫画", help="分类名称 (传 none 禁用分类)"
     )
     merge_p.add_argument(
+        "--no-include-history", action="store_true", help="不合并阅读记录"
+    )
+    merge_p.add_argument(
         "-s", "--source-id", type=int, default=DEFAULT_ZAIMANHUA_SOURCE_ID, help="图源 ID"
     )
     merge_p.add_argument(
@@ -547,8 +551,8 @@ def main() -> None:
         parser = build_parser()
         args = parser.parse_args()
 
-        if getattr(args, "debug", False):
-            debug_mode = True
+        debug_mode = debug_mode or getattr(args, "debug", False)
+        if debug_mode:
             logging.basicConfig(level=logging.DEBUG)
 
         if args.command == "export":

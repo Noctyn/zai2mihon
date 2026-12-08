@@ -21,7 +21,6 @@ DEFAULT_USER_AGENT = (
 # Known domain presets
 KNOWN_DOMAINS: List[Tuple[str, str]] = [
     ("https://i.zaimanhua.com", "官方接口站 (默认)"),
-    ("https://www.zaimanhua.com", "官方主站"),
 ]
 
 
@@ -100,15 +99,23 @@ class ZaiManhuaClient:
 
                 # 2. Other 4xx Client Errors (e.g. 400 Bad Request) -> Fail fast
                 if 400 <= resp.status_code < 500 and resp.status_code != 429:
-                    raise RuntimeError(f"Client Error ({resp.status_code}): {resp.text}")
+                    raise RuntimeError(f"Client Error ({resp.status_code}): {resp.text[:200]}")
 
                 # 3. Rate limiting (429) -> Retry with Retry-After header
                 if resp.status_code == 429:
                     last_exception = RuntimeError(
                         f"Rate limited (429) on {endpoint} after {self.max_retries} attempts."
                     )
+                    if attempt >= self.max_retries:
+                        break
                     retry_after = resp.headers.get("retry-after")
-                    sleep_sec = float(retry_after) if retry_after and retry_after.isdigit() else attempt * 2.0
+                    sleep_sec = attempt * 2.0
+                    if retry_after:
+                        try:
+                            sleep_sec = float(retry_after)
+                        except ValueError:
+                            pass
+                    sleep_sec = min(max(sleep_sec, 0.0), 30.0)
                     logger.warning(
                         f"Rate limited (429). Sleeping {sleep_sec}s before retry ({attempt}/{self.max_retries})..."
                     )
@@ -142,7 +149,16 @@ class ZaiManhuaClient:
                 # Non-retryable errors -> Re-raise immediately
                 raise
 
-            except (httpx.TransportError, httpx.TimeoutException, httpx.HTTPStatusError) as net_err:
+            except httpx.TimeoutException as timeout_err:
+                # Must precede TransportError: TimeoutException subclasses it.
+                last_exception = timeout_err
+                logger.warning(
+                    f"Timeout on {endpoint} ({attempt}/{self.max_retries}): {timeout_err}. Retrying..."
+                )
+                if attempt < self.max_retries:
+                    time.sleep(min(attempt * 1.5, 6.0))
+
+            except (httpx.TransportError, httpx.HTTPStatusError) as net_err:
                 last_exception = net_err
                 logger.warning(
                     f"Network error on {endpoint} ({attempt}/{self.max_retries}): {net_err}. Retrying..."
@@ -193,13 +209,20 @@ class ZaiManhuaClient:
     ) -> List[Dict[str, Any]]:
         """Paginate and fetch all subscribed comics."""
         all_items: List[Dict[str, Any]] = []
+        seen_ids: set[str] = set()
         page = 1
+        total: Optional[int] = None
 
         while True:
             data = self.get_subscriptions_page(page=page, size=page_size)
             sub_data = data.get("data", {})
             if isinstance(sub_data, dict):
                 items = sub_data.get("subList", [])
+                if sub_data.get("total") is not None:
+                    try:
+                        total = int(sub_data["total"])
+                    except (TypeError, ValueError):
+                        pass
             elif isinstance(sub_data, list):
                 items = sub_data
             else:
@@ -208,12 +231,25 @@ class ZaiManhuaClient:
             if not items:
                 break
 
-            all_items.extend(items)
+            new_items = []
+            for item in items:
+                cid = item.get("id") or item.get("biz_id") or item.get("comic_id")
+                key = str(cid) if cid is not None else repr(item)
+                if key not in seen_ids:
+                    seen_ids.add(key)
+                    new_items.append(item)
+
+            if not new_items:
+                break
+
+            all_items.extend(new_items)
 
             if progress_callback:
-                progress_callback(len(all_items), len(all_items))
+                progress_callback(len(all_items), total or len(all_items))
 
-            if len(items) < page_size:
+            if total is not None and len(all_items) >= total:
+                break
+            if total is None and len(items) < page_size:
                 break
 
             page += 1
@@ -233,7 +269,7 @@ class ZaiManhuaClient:
         params = {
             "source": source,
             "page": page,
-            "pageSize": page_size,
+            "size": page_size,
         }
         return self._get_with_retry(endpoint, params=params)
 
@@ -245,13 +281,20 @@ class ZaiManhuaClient:
     ) -> List[Dict[str, Any]]:
         """Paginate and fetch all reading records/history."""
         all_items: List[Dict[str, Any]] = []
+        seen_keys: set[tuple[Any, Any, Any]] = set()
         page = 1
+        total: Optional[int] = None
 
         while True:
             data = self.get_reading_records_page(page=page, page_size=page_size)
             rec_data = data.get("data", {})
             if isinstance(rec_data, dict):
                 items = rec_data.get("recordList", [])
+                if rec_data.get("total") is not None:
+                    try:
+                        total = int(rec_data["total"])
+                    except (TypeError, ValueError):
+                        pass
             elif isinstance(rec_data, list):
                 items = rec_data
             else:
@@ -260,12 +303,28 @@ class ZaiManhuaClient:
             if not items:
                 break
 
-            all_items.extend(items)
+            new_items = []
+            for item in items:
+                key = (
+                    item.get("biz_id") or item.get("id") or item.get("comic_id"),
+                    item.get("chapter_id"),
+                    item.get("viewing_time"),
+                )
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    new_items.append(item)
+
+            if not new_items:
+                break
+
+            all_items.extend(new_items)
 
             if progress_callback:
-                progress_callback(len(all_items), len(all_items))
+                progress_callback(len(all_items), total or len(all_items))
 
-            if len(items) < page_size:
+            if total is not None and len(all_items) >= total:
+                break
+            if len(items) < min(page_size, 20):
                 break
 
             page += 1

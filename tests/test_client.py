@@ -152,3 +152,81 @@ def test_client_rate_limit_preserves_error(monkeypatch):
 
     assert "Rate limited (429)" in str(exc_info.value)
     assert call_count == 2
+
+
+def test_client_fetch_all_reading_records_uses_size_and_paginates(monkeypatch):
+    """ZaiManhua readingRecord/list expects 'size', not 'pageSize', and may cap at 20/50."""
+    client = ZaiManhuaClient(token="test_token")
+    seen_params = []
+
+    def mock_get(endpoint, params=None):
+        seen_params.append(dict(params or {}))
+        page = (params or {}).get("page", 1)
+        assert "size" in (params or {})
+        assert "pageSize" not in (params or {})
+        if page == 1:
+            items = [{"biz_id": i, "chapter_id": 1000 + i, "viewing_time": 1700000000 + i} for i in range(1, 21)]
+        elif page == 2:
+            items = [{"biz_id": 21, "chapter_id": 1021, "viewing_time": 1700000021}]
+        else:
+            items = []
+        return httpx.Response(
+            status_code=200,
+            json={"errno": 0, "errmsg": "", "data": {"recordList": items}},
+            request=httpx.Request("GET", endpoint),
+        )
+
+    monkeypatch.setattr(client.client, "get", mock_get)
+
+    results = client.fetch_all_reading_records(page_size=50, delay_seconds=0)
+    assert len(results) == 21
+    assert len(seen_params) == 2
+
+
+def test_client_fetch_all_subscriptions_reports_total(monkeypatch):
+    client = ZaiManhuaClient(token="test_token")
+    progress_calls = []
+
+    def mock_get(endpoint, params=None):
+        page = (params or {}).get("page", 1)
+        items = [{"id": page, "title": f"M{page}"}] if page <= 2 else []
+        return httpx.Response(
+            status_code=200,
+            json={"errno": 0, "errmsg": "", "data": {"subList": items, "total": 2}},
+            request=httpx.Request("GET", endpoint),
+        )
+
+    monkeypatch.setattr(client.client, "get", mock_get)
+
+    results = client.fetch_all_subscriptions(
+        page_size=1,
+        delay_seconds=0,
+        progress_callback=lambda c, t: progress_calls.append((c, t)),
+    )
+    assert len(results) == 2
+    assert progress_calls == [(1, 2), (2, 2)]
+
+
+def test_client_timeout_retries_without_recreating_client(monkeypatch):
+    client = ZaiManhuaClient(token="test_token", max_retries=2)
+    orig_client = client.client
+    calls = 0
+
+    def mock_get(endpoint, params=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise httpx.ReadTimeout("timed out")
+        return httpx.Response(
+            status_code=200,
+            json={"errno": 0, "data": {"subList": []}},
+            request=httpx.Request("GET", endpoint),
+        )
+
+    monkeypatch.setattr(client.client, "get", mock_get)
+    monkeypatch.setattr("zai2mihon.client.time.sleep", lambda *_: None)
+
+    res = client.get_subscriptions_page()
+    assert res["errno"] == 0
+    assert calls == 2
+    assert client.client is orig_client

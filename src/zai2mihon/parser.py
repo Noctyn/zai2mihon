@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 import re
-from typing import Any, Optional
+from typing import Any, Optional, Union
+from urllib.parse import unquote
 
 logger = logging.getLogger(__name__)
 
@@ -45,8 +47,16 @@ MOJIBAKE_MARKERS_SET = frozenset(
 
 
 def extract_token(token_or_auth: str) -> str:
-    """Normalize token string from 'Bearer <jwt>', 'Token <jwt>', quotes, or raw JWT."""
+    """Normalize token string from Cookie, 'Bearer <jwt>', 'Token <jwt>', quotes, or raw JWT."""
     raw = token_or_auth.strip().strip("\"'")
+    if "=" in raw and (";" in raw or raw.lower().startswith(("token=", "authorization="))):
+        match = re.search(
+            r"(?:^|;\s*)(?:token|authorization)\s*=\s*([^;]+)",
+            raw,
+            re.IGNORECASE,
+        )
+        if match:
+            raw = unquote(match.group(1)).strip().strip("\"'")
     if raw.lower().startswith("bearer "):
         raw = raw[7:].strip().strip("\"'")
     elif raw.lower().startswith("token "):
@@ -54,9 +64,9 @@ def extract_token(token_or_auth: str) -> str:
     return raw
 
 
-def clean_path(path_str: str) -> str:
+def clean_path(path_str: Union[str, Path]) -> str:
     """Strip surrounding whitespace and quotes from a filesystem path."""
-    return path_str.strip().strip("\"'")
+    return str(path_str).strip().strip("\"'")
 
 
 def normalize_comic_url(comic_id: Any) -> str:

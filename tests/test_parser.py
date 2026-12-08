@@ -16,6 +16,9 @@ def test_extract_token():
     assert extract_token('"raw_token"') == "raw_token"
     assert extract_token("'raw_token'") == "raw_token"
     assert extract_token("pure_token") == "pure_token"
+    assert extract_token("foo=1; token=jwt.part2.part3=; lginfo=abc") == "jwt.part2.part3="
+    assert extract_token("authorization=Bearer%20eyJabc.def") == "eyJabc.def"
+    assert extract_token("eyJhbGciOiJIUzI1NiJ9.payload==") == "eyJhbGciOiJIUzI1NiJ9.payload=="
 
 
 def test_clean_path():

@@ -85,3 +85,44 @@ def test_export_to_json(tmp_path):
 
     assert "backupManga" in data
     assert len(data["backupManga"]) == 1
+    assert data["backupSources"][0]["sourceId"] == DEFAULT_ZAIMANHUA_SOURCE_ID
+
+
+def test_komikku_sync_and_scalar_memo_roundtrip(tmp_path):
+    import gzip
+    from zai2mihon.proto import schema_mihon_pb2
+
+    backup = schema_mihon_pb2.Backup()
+    backup.backupSavedSearches.append(b"saved-search")
+    backup.backupFeeds.append(b"feed-1")
+    m = backup.backupManga.add()
+    m.source = DEFAULT_ZAIMANHUA_SOURCE_ID
+    m.url = "77022"
+    m.lastModifiedAt = 111
+    m.version = 7
+    m.memo = b"{}"
+    m.customTitle = "Custom Title"
+    m.flatMetadata = b"flat-meta"
+    ch = m.chapters.add()
+    ch.url = "77022/174034"
+    ch.name = "第14话"
+    ch.lastModifiedAt = 222
+    ch.version = 3
+    ch.memo = b"{}"
+
+    path = tmp_path / "sync.tachibk"
+    with gzip.open(path, "wb") as f:
+        f.write(backup.SerializeToString())
+
+    loaded = read_tachibk(path)
+    assert list(loaded.backupSavedSearches) == [b"saved-search"]
+    assert list(loaded.backupFeeds) == [b"feed-1"]
+    lm = loaded.backupManga[0]
+    assert lm.lastModifiedAt == 111
+    assert lm.version == 7
+    assert bytes(lm.memo) == b"{}"
+    assert lm.customTitle == "Custom Title"
+    assert bytes(lm.flatMetadata) == b"flat-meta"
+    assert lm.chapters[0].lastModifiedAt == 222
+    assert lm.chapters[0].version == 3
+    assert bytes(lm.chapters[0].memo) == b"{}"

@@ -33,7 +33,7 @@
 3. 复制其后面的值（形如 `Bearer eyJhbGci...` 或直接复制 `eyJhbGci...` 这段 JWT 字符串即可）。
 
 > **💡 提示**：
-> - 工具会自动识别并去除 `Bearer ` 前缀与多余空格、引号。
+> - 工具会自动识别并去除 `Bearer ` 前缀与多余空格、引号，也支持直接粘贴整段 Cookie（会自动提取其中的 `token=...`）。
 > - 您也可以将 Token 设置到环境变量 `ZAIMANHUA_TOKEN` 中，无需每次在命令行重复输入。
 
 ---
@@ -120,6 +120,7 @@ uv run zai2mihon inspect backup.tachibk
 | `-b, --backup-file` | 现有的 `.tachibk` 文件路径（必填） | - |
 | `-o, --output` | 输出文件路径 | `<原文件名>_merged.tachibk` |
 | `-c, --category` | 分类名称（传入 `none` 禁用分类） | `再漫画` |
+| `--no-include-history` | 不合并阅读记录 | `False` |
 | `-u, --base-url, --url` | 再漫画 API 地址 | `https://i.zaimanhua.com` |
 | `-s, --source-id` | 图源 ID | `524579092615598717` |
 | `--source-name` | 图源名称 | `再漫画` |

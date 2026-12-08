@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 from pathlib import Path
@@ -28,21 +28,34 @@ from zai2mihon.parser import (
 
 logger = logging.getLogger(__name__)
 
+# ZaiManhua returns naive local timestamps (Beijing time) without an offset.
+SOURCE_TIMEZONE = timezone(timedelta(hours=8))
 
-def parse_datetime_to_ms(dt_val: Any) -> int:
-    """Parse various datetime representations into milliseconds timestamp."""
+
+def parse_datetime_to_ms(dt_val: Any, default_now: bool = True) -> int:
+    """Parse various datetime representations into milliseconds timestamp.
+
+    Naive datetimes are interpreted as ZaiManhua's local time (UTC+8).
+    """
+    fallback = int(time.time() * 1000) if default_now else 0
     if not dt_val:
-        return int(time.time() * 1000)
+        return fallback
 
     if isinstance(dt_val, (int, float)):
+        if dt_val <= 0:
+            return fallback
         if dt_val < 100_000_000_000:
             return int(dt_val * 1000)
         return int(dt_val)
 
     if isinstance(dt_val, str):
         val_str = dt_val.strip()
+        if not val_str:
+            return fallback
         if val_str.isdigit():
             num = int(val_str)
+            if num <= 0:
+                return fallback
             if num < 100_000_000_000:
                 return num * 1000
             return num
@@ -61,12 +74,20 @@ def parse_datetime_to_ms(dt_val: Any) -> int:
             try:
                 dt = datetime.strptime(val_str, fmt)
                 if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
+                    dt = dt.replace(tzinfo=SOURCE_TIMEZONE)
                 return int(dt.timestamp() * 1000)
             except ValueError:
                 continue
 
-    return int(time.time() * 1000)
+        try:
+            dt = datetime.fromisoformat(val_str.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=SOURCE_TIMEZONE)
+            return int(dt.timestamp() * 1000)
+        except ValueError:
+            pass
+
+    return fallback
 
 
 def normalize_status(status_val: Any) -> int:
@@ -90,6 +111,19 @@ def normalize_status(status_val: Any) -> int:
     return 1
 
 
+def parse_chapter_number(chapter_name: Optional[str]) -> float:
+    """Extract a chapter number, preferring an explicit 第X话/回/集 marker."""
+    if not chapter_name:
+        return 0.0
+    preferred = re.search(r"第\s*(\d+(?:\.\d+)?)\s*(?:话|話|回|集)", chapter_name)
+    if preferred:
+        return float(preferred.group(1))
+    all_numbers = re.findall(r"\d+(?:\.\d+)?", chapter_name)
+    if all_numbers:
+        return float(all_numbers[-1])
+    return 0.0
+
+
 def create_chapter_and_history(
     comic_id: Any,
     chapter_id: Any,
@@ -102,17 +136,11 @@ def create_chapter_and_history(
         return None, None
 
     chapter_url = normalize_chapter_url(comic_id, chapter_id)
-    ch_name = repair_mojibake(chapter_name) or "阅读历史"
-    time_ms = viewing_time_ms or int(time.time() * 1000)
+    ch_name = repair_mojibake(chapter_name).strip() or "阅读历史"
+    time_ms = viewing_time_ms if (viewing_time_ms is not None and viewing_time_ms > 0) else int(time.time() * 1000)
     page_read = max(1, int(last_page_read)) if last_page_read else 1
 
-    ch_num = 0.0
-    num_match = re.search(r"(\d+(\.\d+)?)", ch_name)
-    if num_match:
-        try:
-            ch_num = float(num_match.group(1))
-        except Exception:
-            ch_num = 0.0
+    ch_num = parse_chapter_number(ch_name)
 
     chapter = MihonChapter(
         url=chapter_url,
@@ -145,7 +173,7 @@ def sub_item_to_mihon_manga(
     comic_id = item.get("id") or item.get("biz_id") or item.get("comic_id")
     url = normalize_comic_url(comic_id)
 
-    title = repair_mojibake(item.get("title") or item.get("name") or "Unknown Comic")
+    title = repair_mojibake(item.get("title") or item.get("name") or "Unknown Comic").strip() or "Unknown Comic"
     thumbnail_url = item.get("cover") or item.get("thumbnail_url") or ""
     status = normalize_status(item.get("status"))
 
@@ -162,7 +190,7 @@ def sub_item_to_mihon_manga(
         thumbnail_url=thumbnail_url,
         date_added=date_added,
         viewer_flags=0,
-        chapter_flags=513,
+        chapter_flags=0,
         update_strategy=0,
         favorite=is_favorite,
         initialized=True,
@@ -177,7 +205,7 @@ def sub_item_to_mihon_manga(
     if isinstance(rec, dict) and rec.get("chapter_id"):
         ch_id = rec.get("chapter_id")
         ch_name = rec.get("chapter_name")
-        view_time = parse_datetime_to_ms(rec.get("viewing_time"))
+        view_time = parse_datetime_to_ms(rec.get("viewing_time"), default_now=False) or date_added
         page_rec = rec.get("record", 1)
         ch, hist = create_chapter_and_history(
             comic_id=comic_id,
@@ -193,7 +221,7 @@ def sub_item_to_mihon_manga(
     elif item.get("chapter_id"):
         ch_id = item.get("chapter_id")
         ch_name = item.get("chapter_name")
-        view_time = parse_datetime_to_ms(item.get("viewing_time"))
+        view_time = parse_datetime_to_ms(item.get("viewing_time"), default_now=False) or date_added
         page_rec = item.get("record", 1)
         ch, hist = create_chapter_and_history(
             comic_id=comic_id,
@@ -269,21 +297,25 @@ def convert_zaimanhua_all_to_backup(
 
             ch_id = r_item.get("chapter_id")
             ch_name = r_item.get("chapter_name")
-            view_time = parse_datetime_to_ms(r_item.get("viewing_time"))
+            view_time = parse_datetime_to_ms(r_item.get("viewing_time"), default_now=False)
+            page_rec = max(1, int(r_item.get("record", 1))) if r_item.get("record") else 1
 
             if url in manga_by_url:
                 existing_manga = manga_by_url[url]
                 if ch_id:
-                    ch, hist = create_chapter_and_history(
-                        comic_id=comic_id,
-                        chapter_id=ch_id,
-                        chapter_name=ch_name,
-                        viewing_time_ms=view_time,
-                    )
-                    if ch:
-                        existing_manga.chapters = [ch]
-                    if hist:
-                        existing_manga.history = [hist]
+                    existing_last = existing_manga.history[0].last_read if existing_manga.history else 0
+                    if not existing_manga.history or (view_time > 0 and view_time >= existing_last):
+                        ch, hist = create_chapter_and_history(
+                            comic_id=comic_id,
+                            chapter_id=ch_id,
+                            chapter_name=ch_name,
+                            viewing_time_ms=view_time or existing_manga.date_added,
+                            last_page_read=page_rec,
+                        )
+                        if ch:
+                            existing_manga.chapters = [ch]
+                        if hist:
+                            existing_manga.history = [hist]
             else:
                 manga = sub_item_to_mihon_manga(
                     item=r_item,

@@ -53,7 +53,7 @@ def copy_manga_model_to_pb(
     if model.version:
         m_pb.version = model.version
     if model.memo:
-        m_pb.memo.extend(model.memo)
+        m_pb.memo = model.memo[0]
 
 
 def copy_chapter_model_to_pb(
@@ -77,7 +77,7 @@ def copy_chapter_model_to_pb(
     if model.version:
         ch_pb.version = model.version
     if model.memo:
-        ch_pb.memo.extend(model.memo)
+        ch_pb.memo = model.memo[0]
 
 
 def copy_history_model_to_pb(
@@ -188,16 +188,9 @@ def export_to_json(backup: MihonBackup, output_path: Union[str, Path]) -> Path:
             return {k: _convert_item(v) for k, v in obj.items()}
         return obj
 
-    data = backup.model_dump(by_alias=True)
-    clean_data = _convert_item(data)
-
-    out_dict = {
-        "backupManga": clean_data.get("backup_manga", clean_data.get("backupManga", [])),
-        "backupCategories": clean_data.get("backup_categories", clean_data.get("backupCategories", [])),
-        "backupSources": clean_data.get("backup_sources", clean_data.get("backupSources", [])),
-    }
+    data = _convert_item(backup.model_dump(by_alias=True))
 
     with open(path, "w", encoding="utf-8") as f:
-        json.dump(out_dict, f, ensure_ascii=False, indent=2)
+        json.dump(data, f, ensure_ascii=False, indent=2)
 
     return path
